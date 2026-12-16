@@ -1,0 +1,24 @@
+@page "/t/{key}/done"
+@{ Layout = "/Pages/Shared/_FlowLayout.cshtml"; ViewData["Title"] = "Assessment submitted"; }
+@functions {
+    public AsmInfo? I; public Participant? P; public bool CanSee; public string K = "";
+    public async Task<IActionResult> OnGetAsync(string key)
+    {
+        K = key; I = await Svc.Info(Db, key, true); P = await Api.Me(Db, HttpContext);
+        if (I == null || P == null || P.AssessmentId != I.A.Id) return RedirectToPage("/T/Index", new { key });
+        await Svc.Sweep(Db, P);
+        if (P.Status is "YetToStart" or "InProgress") return RedirectToPage("/T/Run", new { key });
+        CanSee = P.Status == "Completed" && (I.A.ShowResult || P.ResultShared);
+        return Page();
+    }
+}
+<div class="mx-auto text-center" style="max-width:640px">
+    <div class="wl-card flex-column py-5" style="min-height:0">
+        <i class="bi bi-check-circle-fill" style="font-size:3.2rem;color:#16a34a"></i>
+        <h3 class="mt-3 mb-2" style="font-weight:400">@(P!.Status == "Completed" ? "Assessment submitted" : "Assessment ended")</h3>
+        <p class="text-muted mb-1">Thank you, @P.FirstName. @(P.Status == "Completed" ? "Your responses have been recorded." : "Your session has ended.")</p>
+        @if (!string.IsNullOrEmpty(P.Detail) && P.Status != "Completed") {<p class="small text-muted">@P.Detail</p>}
+        <p class="small text-muted">You may now close this window.</p>
+        @if (CanSee) {<a class="wl-btn mt-2" href="/t/@K/report">View my report</a>}
+    </div>
+</div>

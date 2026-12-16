@@ -1,0 +1,121 @@
+@page
+@{ ViewData["Title"] = "Results"; }
+@functions {
+    [BindProperty(SupportsGet = true)] public int Id { get; set; }
+    [BindProperty(SupportsGet = true)] public string? Q { get; set; }
+    [BindProperty(SupportsGet = true)] public string Sort { get; set; } = "name";
+    [BindProperty(SupportsGet = true)] public string? Status { get; set; }
+    public Assessment? A; public List<Participant> All = new(), Rows = new();
+    public Dictionary<int, int> Totals = new(); public int MaxTotal;
+    public string[] StatusList = { "YetToStart", "InProgress", "Disconnected", "Blocked", "Completed", "Stopped" };
+    async Task<bool> Load()
+    {
+        A = await Db.Assessments.FindAsync(Id); if (A == null) return false;
+        All = await Db.Participants.Where(p => p.AssessmentId == Id).ToListAsync();
+        var sids = await Db.Sections.Where(s => s.AssessmentId == Id).Select(s => s.Id).ToListAsync();
+        var qs = (await Db.Questions.Where(q => sids.Contains(q.SectionId)).ToListAsync()).ToDictionary(q => q.Id);
+        MaxTotal = qs.Values.Sum(q => Svc.QMax(q));
+        var pids = All.Select(p => p.Id).ToList();
+        var rep = await Db.Replies.Where(r => pids.Contains(r.ParticipantId)).ToListAsync();
+        Totals = rep.GroupBy(r => r.ParticipantId).ToDictionary(g => g.Key, g => g.Sum(r => qs.TryGetValue(r.QuestionId, out var q) ? Svc.QScore(q, r.Value) : 0));
+        var rows = All.AsEnumerable();
+        if (!string.IsNullOrWhiteSpace(Q)) rows = rows.Where(p => p.Name.Contains(Q.Trim(), StringComparison.OrdinalIgnoreCase) || p.Email.Contains(Q.Trim(), StringComparison.OrdinalIgnoreCase) || p.Code.ToString() == Q.Trim());
+        if (!string.IsNullOrWhiteSpace(Status)) rows = rows.Where(p => Svc.Status(p) == Status);
+        Rows = (Sort == "email" ? rows.OrderBy(p => p.Email) : Sort == "id" ? rows.OrderBy(p => p.Code) : Sort == "score" ? rows.OrderByDescending(p => Totals.GetValueOrDefault(p.Id)) : rows.OrderBy(p => p.Name)).ToList();
+        return true;
+    }
+    public async Task<IActionResult> OnGetAsync() => await Load() ? Page() : RedirectToPage("Index");
+    public async Task<IActionResult> OnGetExportAsync()
+    {
+        if (!await Load()) return RedirectToPage("Index");
+        var sb = new System.Text.StringBuilder("Name,Email,Participant ID,Contact,Gender,Country,Date of birth,Total score,Max score,Status,Detailed status,Registered,Finished,Warnings\r\n");
+        foreach (var p in Rows)
+            sb.AppendLine(string.Join(",", new[] { p.Name, p.Email, p.Code.ToString(), p.Phone, p.Gender, p.Country, p.Dob?.ToString("yyyy-MM-dd") ?? "", Totals.GetValueOrDefault(p.Id).ToString(), MaxTotal.ToString(),
+                Svc.Badge(Svc.Status(p)).Label, p.Detail, p.RegisteredAt.ToString("yyyy-MM-dd HH:mm"), p.FinishedAt?.ToString("yyyy-MM-dd HH:mm") ?? "", p.Violations.ToString() }.Select(Svc.CsvCell)));
+        var bytes = new System.Text.UTF8Encoding(true).GetPreamble().Concat(System.Text.Encoding.UTF8.GetBytes(sb.ToString())).ToArray();
+        return File(bytes, "text/csv", "participants-" + A!.Key + ".csv");
+    }
+    public async Task<IActionResult> OnPostAsync(string act, int pid)
+    {
+        var p = await Db.Participants.FirstOrDefaultAsync(x => x.Id == pid && x.AssessmentId == Id);
+        if (p != null)
+        {
+            switch (act)
+            {
+                case "share": p.ResultShared = true; break;
+                case "unshare": p.ResultShared = false; break;
+                case "stop": if (p.Status is "YetToStart" or "InProgress") { await Svc.FinishRuns(Db, p.Id); p.Status = "Stopped"; p.Detail = "Assessment stopped by administrator"; p.FinishedAt = DateTime.Now; } break;
+                case "block": if (p.Status is not "Completed") { await Svc.FinishRuns(Db, p.Id); p.Status = "Blocked"; p.Detail = "Blocked by administrator"; p.FinishedAt = DateTime.Now; } break;
+                case "reset": await Svc.ResetParticipant(Db, p); break;
+                case "delete": await Svc.DeleteParticipant(Db, p.Id, Env.ContentRootPath); break;
+            }
+            await Db.SaveChangesAsync();
+        }
+        return RedirectToPage(new { id = Id, Q, Sort, Status });
+    }
+}
+<a href="/Admin" class="small text-decoration-none">&larr; Assessments</a>
+<h4 class="my-3">@A!.Name</h4>
+<div class="row g-3 mb-4">
+    <div class="col-md-4"><div class="ad-card text-center"><div class="text-muted small">Total assessment links</div><div class="fs-3 fw-semibold">1</div></div></div>
+    <div class="col-md-4"><div class="ad-card text-center"><div class="text-muted small">Total participants</div><div class="fs-3 fw-semibold">@All.Count</div></div></div>
+    <div class="col-md-4"><div class="ad-card text-center"><div class="text-muted small">Reports</div><div class="fs-3 fw-semibold">@All.Count(p => p.Status == "Completed") / @All.Count</div></div></div>
+</div>
+<div class="ad-card mb-4">
+    <div class="fw-semibold mb-2">Status Summary</div>
+    <div class="d-flex flex-wrap gap-2">
+        @foreach (var s in StatusList)
+        {
+            var b = Svc.Badge(s); var n = All.Count(p => Svc.Status(p) == s);
+            <a href="/Admin/Results?id=@Id&Status=@s" class="rp-chip @(Status == s ? "act" : "")"><span class="rp-dot" style="background:@b.Color"></span>@b.Label <b>@n</b></a>
+        }
+        @if (!string.IsNullOrEmpty(Status)) {<a href="/Admin/Results?id=@Id" class="small align-self-center ms-2">Clear filter</a>}
+    </div>
+</div>
+<div class="ad-card">
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+        <div class="fw-semibold me-2">Participant List <span class="badge rounded-pill bg-secondary-subtle text-dark">@Rows.Count</span></div>
+        <form method="get" class="d-flex gap-2 flex-wrap flex-grow-1">
+            <input type="hidden" name="id" value="@Id"><input type="hidden" name="Status" value="@Status">
+            <input name="Q" value="@Q" class="form-control form-control-sm" style="max-width:260px" placeholder="Search name, email or ID">
+            <select name="Sort" class="form-select form-select-sm" style="width:auto" onchange="this.form.submit()"><option value="name" selected="@(Sort == "name")">Sort: Name</option><option value="email" selected="@(Sort == "email")">Sort: Email</option><option value="id" selected="@(Sort == "id")">Sort: Participant ID</option><option value="score" selected="@(Sort == "score")">Sort: Score</option></select>
+            <button class="btn btn-sm btn-outline-secondary">Search</button>
+        </form>
+        <a class="btn btn-sm btn-outline-primary" href="/Admin/Results?handler=Export&id=@Id&Q=@Q&Sort=@Sort&Status=@Status"><i class="bi bi-file-earmark-excel"></i> Participants Excel</a>
+    </div>
+    <div class="table-responsive"><table class="table align-middle">
+        <thead><tr><th>Name and Email</th><th>Participant ID</th><th>Total Score</th><th>Overall Status</th><th>Detailed Status</th><th class="text-end">Actions</th></tr></thead>
+        @foreach (var p in Rows)
+        {
+            var st = Svc.Status(p); var b = Svc.Badge(st);
+            <tr>
+                <td><div>@p.Name</div><div class="small text-muted">@p.Email</div></td>
+                <td>@p.Code</td>
+                <td>@Totals.GetValueOrDefault(p.Id) / @MaxTotal</td>
+                <td><span class="rp-dot" style="background:@b.Color"></span> @b.Label</td>
+                <td class="small text-muted">@(string.IsNullOrEmpty(p.Detail) ? (st == "YetToStart" ? "Registered, not started" : st == "InProgress" ? "Attempting the assessment" : st == "Disconnected" ? "Participant disconnected" : "") : p.Detail)@(p.Violations > 0 ? " · " + p.Violations + " warning(s)" : "")</td>
+                <td class="text-end">
+                    <div class="dropdown"><button class="btn btn-sm btn-light" data-bs-toggle="dropdown"><i class="bi bi-three-dots-vertical"></i></button>
+                        <ul class="dropdown-menu dropdown-menu-end shadow">
+                            <li><a class="dropdown-item" href="/Admin/Report?pid=@p.Id" target="_blank"><i class="bi bi-download"></i> Download Report</a></li>
+                            <li><a class="dropdown-item" href="/Admin/Proctor?pid=@p.Id"><i class="bi bi-camera-video"></i> Proctoring log</a></li>
+                            <li><button class="dropdown-item" type="button" onclick="act('@(p.ResultShared ? "unshare" : "share")', @p.Id)"><i class="bi bi-share"></i> @(p.ResultShared ? "Stop sharing result" : "Share result with Participant")</button></li>
+                            <li><button class="dropdown-item" type="button" onclick="act('reset', @p.Id, 'Reset this participant? All answers will be erased and they can start again.')"><i class="bi bi-arrow-counterclockwise"></i> Reset</button></li>
+                            <li><button class="dropdown-item" type="button" onclick="act('stop', @p.Id)"><i class="bi bi-stop-circle"></i> Stop assessment</button></li>
+                            <li><button class="dropdown-item" type="button" onclick="act('block', @p.Id)"><i class="bi bi-slash-circle"></i> Block</button></li>
+                            <li><hr class="dropdown-divider"></li>
+                            <li><button class="dropdown-item text-danger" type="button" onclick="act('delete', @p.Id, 'Delete this participant and all their data?')"><i class="bi bi-trash"></i> Delete</button></li>
+                        </ul></div>
+                </td>
+            </tr>
+        }
+        @if (!Rows.Any()) {<tr><td colspan="6" class="text-muted text-center py-4">No participants found.</td></tr>}
+    </table></div>
+</div>
+<form method="post" id="af"><input type="hidden" name="act"><input type="hidden" name="pid"></form>
+<script>
+function act(a, pid, msg) {
+    if (msg && !confirm(msg)) return;
+    const f = document.getElementById('af'); f.act.value = a; f.pid.value = pid; f.submit();
+}
+</script>

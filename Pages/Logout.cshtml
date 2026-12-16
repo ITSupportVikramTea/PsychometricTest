@@ -1,0 +1,5 @@
+@page
+@functions {
+    public async Task<IActionResult> OnPostAsync() { await HttpContext.SignOutAsync(); return RedirectToPage("/Login"); }
+    public IActionResult OnGet() => RedirectToPage("/Login");
+}

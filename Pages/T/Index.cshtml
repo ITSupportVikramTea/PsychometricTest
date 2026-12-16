@@ -1,0 +1,52 @@
+@page "/t/{key}"
+@{ Layout = "/Pages/Shared/_FlowLayout.cshtml"; ViewData["Title"] = "Welcome"; }
+@functions {
+    public AsmInfo? I;
+    public async Task OnGetAsync(string key) { I = await Svc.Info(Db, key); }
+}
+<div class="wl">
+    <div>
+        <div class="wl-hello">Hello,</div>
+        @if (I != null) {
+            <div class="wl-welcome">Welcome to</div>
+            <h1 class="wl-title">@I.A.Name</h1>
+            <div class="wl-stats">
+                <div><span>No. of Questions</span><b>@I.Questions Questions</b></div>
+                <div><span>No. of Sections</span><b>@I.Sections Sections</b></div>
+                <div><span>Duration</span><b>@I.Minutes Minutes</b></div>
+            </div>
+            <a class="wl-btn" href="/t/@I.A.Key/check">Proceed</a>
+        } else {
+            <h1 class="wl-title">Link not valid</h1>
+            <p style="color:#cbd5e1">This assessment link is invalid or is no longer active. Please contact your assessment coordinator.</p>
+        }
+    </div>
+    <div class="wl-card">
+        <button type="button" class="cr-arrow l" id="prev" aria-label="Previous"><i class="bi bi-chevron-left"></i></button>
+        <div class="cr">
+            <div class="cr-slide on"><img src="/img/ill-wifi.svg" alt=""><h5>Internet Connectivity</h5><p>Make sure you have a stable internet connection with a minimum speed of 512 kbps.</p></div>
+            <div class="cr-slide"><img src="/img/ill-camera.svg" alt=""><h5>Camera &amp; Proctoring</h5><p>Keep your camera on and stay in full-screen mode. Tab switches are recorded, and the assessment is submitted automatically after @(I?.A.MaxViolations ?? 3) warnings.</p></div>
+            <div class="cr-slide"><img src="/img/ill-refresh.svg" alt=""><h5>Do Not Refresh</h5><p>Please do not refresh the page while the assessment is in progress. It may interrupt your session.</p></div>
+            <div class="cr-slide"><img src="/img/ill-save.svg" alt=""><h5>Auto Save</h5><p>All your responses are saved automatically. If you get disconnected or shut down, you can easily resume.</p></div>
+            <div class="cr-ctl">
+                <button type="button" class="cr-pp" id="pp" aria-label="Pause or play"><i class="bi bi-pause-fill"></i></button>
+                <button type="button" class="cr-dot on" aria-label="Slide 1"></button><button type="button" class="cr-dot" aria-label="Slide 2"></button><button type="button" class="cr-dot" aria-label="Slide 3"></button><button type="button" class="cr-dot" aria-label="Slide 4"></button>
+            </div>
+        </div>
+        <button type="button" class="cr-arrow r" id="next" aria-label="Next"><i class="bi bi-chevron-right"></i></button>
+    </div>
+</div>
+<script>
+(function () {
+    const sl = [...document.querySelectorAll('.cr-slide')], dots = [...document.querySelectorAll('.cr-dot')], pp = document.getElementById('pp');
+    let i = 0, timer = null, playing = true;
+    const show = n => { i = (n + sl.length) % sl.length; sl.forEach((s, k) => s.classList.toggle('on', k === i)); dots.forEach((d, k) => d.classList.toggle('on', k === i)); };
+    const stop = () => { if (timer) clearInterval(timer); timer = null; };
+    const start = () => { stop(); timer = setInterval(() => show(i + 1), 5000); };
+    pp.onclick = () => { playing = !playing; playing ? start() : stop(); pp.innerHTML = '<i class="bi bi-' + (playing ? 'pause' : 'play') + '-fill"></i>'; };
+    document.getElementById('prev').onclick = () => { show(i - 1); if (playing) start(); };
+    document.getElementById('next').onclick = () => { show(i + 1); if (playing) start(); };
+    dots.forEach((d, k) => d.onclick = () => { show(k); if (playing) start(); });
+    start();
+})();
+</script>

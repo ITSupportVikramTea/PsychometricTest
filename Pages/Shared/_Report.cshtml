@@ -1,0 +1,104 @@
+@model ReportVm
+@{
+    var P = Model.P; var A = Model.A;
+    string Nf(string? s) => string.IsNullOrWhiteSpace(s) ? "Not Filled" : s;
+    var badge = Svc.Badge(Svc.Status(P));
+    var logs = new List<(DateTime At, string Text)>(); var runs = Model.Runs;
+    string SecName(int id) => Model.Sections.FirstOrDefault(x => x.Id == id)?.Name ?? "section";
+    for (int i = 0; i < runs.Count; i++)
+    {
+        if (i == 0) logs.Add((runs[i].StartedAt, "Started the assessment with " + SecName(runs[i].SectionId)));
+        if (runs[i].FinishedAt != null && i + 1 < runs.Count) logs.Add((runs[i + 1].StartedAt, "Finished " + SecName(runs[i].SectionId) + " and started " + SecName(runs[i + 1].SectionId) + " of the assessment"));
+    }
+    if (P.FinishedAt != null) logs.Add((P.FinishedAt.Value, "Finished the assessment"));
+    string[] styles = { "Genuine", "Social Desirability", "Extreme Responding", "Central Tendency", "Careless Responding" };
+    string[] styleText = {
+        "No concerns or red flags just based on response style of candidate.",
+        "If more than 75% of the questions are answered in a manner that indicates an attempt to appear in a falsely positive light or seem 'socially desirable'.",
+        "If more than 75% of the questions are answered in a manner that indicates that an individual agrees with the statements at the lower and higher end consistently.",
+        "If the middle response ('neutral') is selected more than 30% of the time.",
+        "If more than 95% of the responses selected are from the same direction (i.e. if the candidate selected 'most like me' or 'like me' from the right-side statement or from the left-side statement alone)." };
+}
+<section class="rp-page rp-cover">
+    <img src="/img/logo.png" alt="Vikram Tea" style="width:84px;height:84px;border-radius:50%">
+    <h1 class="mt-4">@A.Name</h1>
+    <div class="rp-sub">@P.Name | @((P.FinishedAt ?? P.RegisteredAt).ToString("dd MMM yyyy"))</div>
+    <div class="rp-art"><i class="bi bi-bar-chart-line"></i></div>
+</section>
+
+<section class="rp-page">
+    <h2 class="rp-h">Participant Details</h2>
+    <div class="d-flex flex-wrap justify-content-between small mb-3"><div>Overall Status: <b>@badge.Label</b> &nbsp; Detailed Status: <b>@(string.IsNullOrEmpty(P.Detail) ? badge.Label : P.Detail)</b></div>
+        <div>Assessment Finish Time: <b>@(P.FinishedAt?.ToString("MMMM d, yyyy hh:mm:ss tt") ?? "-")</b></div></div>
+    <div class="rp-box">
+        <div class="d-flex align-items-center gap-3 p-3 bg-light border-bottom"><div class="rp-av">@(P.FirstName.Length > 0 ? P.FirstName[..1].ToUpper() : "?")</div>
+            <div><div>@P.Name</div><div class="small">Email: @P.Email</div><div class="small text-muted">Participant ID: @P.Code</div></div></div>
+        <div class="row p-3 small g-2">
+            <div class="col-6">Last name: <b class="fw-normal ms-2">@Nf(P.LastName)</b></div><div class="col-6">Date of birth: <b class="fw-normal ms-2">@(P.Dob?.ToString("MMM d, yyyy") ?? "Not Filled")</b></div>
+            <div class="col-6">Contact number: <b class="fw-normal ms-2">@Nf(P.Phone)</b></div><div class="col-6">Gender: <b class="fw-normal ms-2">@Nf(P.Gender)</b></div>
+            <div class="col-6">Country: <b class="fw-normal ms-2">@Nf(P.Country)</b></div><div class="col-6">Total score: <b class="fw-normal ms-2">@Model.Total / @Model.MaxTotal</b></div>
+        </div>
+    </div>
+    <h2 class="rp-h mt-5">How to Interpret the Report?</h2>
+    <p class="rp-p"><i>When interpreting the results, it is important to remember that the scores are not good or bad, only more or less appropriate to certain types of work. Since the results are based on one's own view of behavior, the accuracy of the results depends upon both honesty and self-awareness while taking the test.</i> This assessment measures work-relevant traits that might be manifested in work behaviour and therefore influence success on the job. To best use this report: 1. Review the overall recommendation first. Prioritise candidates who are 'recommended', followed by those who are 'cautiously recommended'. 2. Among candidates in the same band, review the competency results and focus on the competencies that are critical for the role. 3. This assessment is just one piece of the puzzle; also review functional and job knowledge, background and past behaviour (e.g. structured behavioural interviews) and reference checks. 4. The ideal response style is "Genuine". Candidates with Social Desirability should be considered with caution, and candidates showing Extreme Responding, Central Tendency or Careless Responding may be considered for a re-test.</p>
+</section>
+
+<section class="rp-page">
+    <h2 class="rp-h">Response Style</h2>
+    <div class="rp-style-h">Response Style <b style="color:@(Model.Style == "Genuine" ? "#16a34a" : "#d97706")">@Model.Style</b></div>
+    @for (var i = 0; i < styles.Length; i++)
+    {
+        var on = Model.Style == styles[i];
+        <div class="rp-style @(on ? (i == 0 ? "on-good" : "on-warn") : "")"><div>@styles[i]</div><div class="small">@styleText[i]</div></div>
+    }
+</section>
+
+@{ var sn_ = 0; }
+@foreach (var s in Model.Sections)
+{
+    var comps = Model.Comps.Where(c => c.SectionId == s.Id).ToList();
+    if (comps.Count == 0) { continue; }
+    sn_++;
+    var strengths = comps.Where(c => c.Sten >= 7).ToList(); var dev = comps.Where(c => c.Sten < 7).ToList();
+    <section class="rp-page">
+        <h2 class="rp-h">Recommendation based on @s.Name</h2>
+        <div class="rp-rec">@Svc.Recommend(comps)</div>
+        <div class="rp-strength"><div class="rp-sub2">Strengths</div>
+            @if (strengths.Count == 0) {<div class="text-muted small ps-3">No actionable Insights</div>}
+            @foreach (var c in strengths) {<div class="rp-item"><span class="rp-ic" style="background:#2e9d5b"><i class="bi bi-hand-thumbs-up-fill"></i></span><div><div>@c.Competency</div><div class="small text-muted">@c.Level</div></div></div>}
+        </div>
+        <div class="rp-sub2 mt-4">Areas of Development</div>
+        @if (dev.Count == 0) {<div class="text-muted small ps-3">No actionable Insights</div>}
+        @foreach (var c in dev) {<div class="rp-item"><span class="rp-ic" style="background:#f97316"><i class="bi bi-plus-lg"></i></span><div><div>@c.Competency</div><div class="small text-muted">@ReportTexts.Develop(c.Competency, c.Level)</div></div></div>}
+    </section>
+    <section class="rp-page">
+        <div class="rp-sec-t">Behavioral and Cognitive Competencies</div>
+        <h2 class="rp-h">@s.Name</h2>
+        <div class="rp-chart">
+            @foreach (var c in comps)
+            {
+                <div class="rp-bar-row"><div class="rp-bl">@c.Competency</div><div class="rp-track"><div class="rp-fill" style="width:@(c.Sten * 10)%;background:@Svc.LevelColor(c.Level)"><span>@c.Sten</span></div></div></div>
+            }
+            <div class="small text-center text-muted mt-3">Values shown in above chart are sten scores</div>
+            <div class="small text-center mt-1"><span class="rp-dot" style="background:#d64545"></span> Low (0 - 4) &nbsp; <span class="rp-dot" style="background:#e0a526"></span> Moderate (5 - 6) &nbsp; <span class="rp-dot" style="background:#2e9d5b"></span> High (7 - 10)</div>
+        </div>
+        <div class="rp-sub2 mt-4">@sn_. @s.Name</div>
+        @foreach (var c in comps)
+        {
+            <div class="rp-comp"><div class="text-center"><div class="rp-ring" style="border-color:@Svc.LevelColor(c.Level)">@c.Sten</div><div class="small text-muted">Of 10.0</div></div>
+                <div><div>@c.Competency: <span style="color:@Svc.LevelColor(c.Level)">@c.Level</span></div><div class="small text-muted">@ReportTexts.Get(c.Competency, c.Level)</div></div></div>
+        }
+    </section>
+}
+
+<section class="rp-page">
+    <h2 class="rp-h">Assessment Log</h2>
+    @if (logs.Count == 0) {<div class="text-muted small">No activity recorded.</div>}
+    @foreach (var g in logs.GroupBy(l => l.At.Date))
+    {
+        <div class="small text-muted mt-3 mb-2">@g.Key.ToString("dd MMM yyyy")</div>
+        @foreach (var l in g) {<div class="rp-log"><span class="rp-t">@l.At.ToString("hh:mm tt")</span><span class="rp-d"></span>@l.Text</div>}
+    }
+    <h2 class="rp-h mt-5">About the Report</h2>
+    <p class="rp-p">This report is generated electronically on the basis of the inputs received from the assessment participants. This report, including any proctoring flags, should not be solely used or relied on for making any business, selection, entrance or employment-related decisions. Scores shown are indicative and are based on the scoring rules configured for this assessment.</p>
+</section>

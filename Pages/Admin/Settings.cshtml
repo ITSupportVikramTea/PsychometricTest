@@ -1,0 +1,41 @@
+@page
+@{ ViewData["Title"] = "Change Settings"; }
+@functions {
+    [BindProperty(SupportsGet = true)] public int Id { get; set; }
+    [BindProperty] public string Name { get; set; } = "";
+    [BindProperty] public string Language { get; set; } = "en";
+    [BindProperty] public string? Instructions { get; set; }
+    [BindProperty] public string? Folder { get; set; }
+    [BindProperty] public int MaxViolations { get; set; } = 3;
+    [BindProperty] public int BufferMin { get; set; }
+    [BindProperty] public bool ShowResult { get; set; }
+    public Assessment? A; public bool Saved;
+    public async Task<IActionResult> OnGetAsync()
+    {
+        A = await Db.Assessments.FindAsync(Id); if (A == null) return RedirectToPage("Index");
+        Name = A.Name; Language = A.Language; Instructions = A.Instructions; Folder = A.Folder; MaxViolations = A.MaxViolations; BufferMin = A.BufferMin; ShowResult = A.ShowResult;
+        return Page();
+    }
+    public async Task<IActionResult> OnPostAsync()
+    {
+        A = await Db.Assessments.FindAsync(Id); if (A == null) return RedirectToPage("Index");
+        A.Name = string.IsNullOrWhiteSpace(Name) ? A.Name : Name.Trim(); A.Language = Language ?? "en"; A.Instructions = Instructions ?? ""; A.Folder = string.IsNullOrWhiteSpace(Folder) ? null : Folder.Trim();
+        A.MaxViolations = Math.Clamp(MaxViolations, 0, 20); A.BufferMin = Math.Clamp(BufferMin, 0, 120); A.ShowResult = ShowResult;
+        await Db.SaveChangesAsync(); Saved = true; return Page();
+    }
+}
+<a href="/Admin" class="small text-decoration-none">&larr; Assessments</a>
+<h4 class="my-3">Change Settings</h4>
+@if (Saved) {<div class="alert alert-success py-2">Settings saved.</div>}
+<form method="post" class="ad-card" style="max-width:760px">
+    <div class="mb-3"><label class="form-label">Assessment name</label><input name="Name" class="form-control" value="@Name" required></div>
+    <div class="row g-3 mb-3">
+        <div class="col-md-4"><label class="form-label">Language</label><select name="Language" class="form-select"><option value="en" selected="@(Language == "en")">English</option><option value="hi" selected="@(Language == "hi")">Hindi</option><option value="mr" selected="@(Language == "mr")">Marathi</option></select></div>
+        <div class="col-md-4"><label class="form-label">Warnings before auto-submit</label><input name="MaxViolations" type="number" min="0" max="20" class="form-control" value="@MaxViolations"></div>
+        <div class="col-md-4"><label class="form-label">Extra minutes (shown in total duration)</label><input name="BufferMin" type="number" min="0" max="120" class="form-control" value="@BufferMin"></div>
+    </div>
+    <div class="mb-3"><label class="form-label">Folder</label><input name="Folder" class="form-control" value="@Folder" placeholder="Optional"></div>
+    <div class="mb-3"><label class="form-label">Instructions shown to participants</label><textarea name="Instructions" rows="3" class="form-control">@Instructions</textarea></div>
+    <div class="form-check mb-4"><input class="form-check-input" type="checkbox" name="ShowResult" value="true" id="sr" checked="@ShowResult"><label class="form-check-label" for="sr">Show the report to every participant after submission</label></div>
+    <button class="wl-btn">Save settings</button>
+</form>

@@ -1,0 +1,26 @@
+@{
+    Layout = "/Pages/Shared/_FlowLayout.cshtml";
+    var ti = ViewData["Info"] as AsmInfo;
+    var step = ViewData["Step"] is int s ? s : 1;
+}
+<div class="st-card">
+    <div class="st-left">
+        <div class="st-hello">Hello@(ViewData["Who"] is string who && who != "" ? ", " + who : "")</div>
+        @if (ti != null) {
+            <div class="st-welcome">Welcome to</div>
+            <h2 class="st-title">@ti.A.Name</h2>
+            <div class="st-hr"></div>
+            <div class="st-stats">
+                <div><span>No. of Questions</span><b>@ti.Questions Questions</b></div>
+                <div><span>No. of Sections</span><b>@ti.Sections Sections</b></div>
+                <div><span>Duration</span><b>@ti.Minutes Minutes</b></div>
+            </div>
+        }
+    </div>
+    <div class="rail">
+        <div class="s on"><i class="bi bi-display"></i></div><div class="ln @(step >= 2 ? "on" : "")"></div>
+        <div class="s @(step >= 2 ? "on" : "")"><i class="bi bi-person"></i></div><div class="ln"></div>
+        <div class="s"><i class="bi bi-journal-text"></i></div>
+    </div>
+    <div class="st-right">@RenderBody()</div>
+</div>

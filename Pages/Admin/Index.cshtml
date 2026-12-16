@@ -1,0 +1,106 @@
+@page
+@{ ViewData["Title"] = "Assessments"; }
+@functions {
+    public record Row(Assessment A, int Q, int S, int Min, int InProg, int Done, int Total);
+    [BindProperty(SupportsGet = true)] public string? Q { get; set; }
+    [BindProperty(SupportsGet = true)] public string View { get; set; } = "active";
+    [BindProperty(SupportsGet = true)] public string? Folder { get; set; }
+    [BindProperty(SupportsGet = true)] public string Sort { get; set; } = "new";
+    public List<Row> Rows = new(); public List<string> Folders = new();
+    public async Task OnGetAsync()
+    {
+        var all = await Db.Assessments.ToListAsync();
+        Folders = all.Where(a => !string.IsNullOrWhiteSpace(a.Folder)).Select(a => a.Folder!).Distinct().OrderBy(x => x).ToList();
+        var list = all.Where(a => a.IsArchived == (View == "archived")).ToList();
+        if (!string.IsNullOrWhiteSpace(Q)) list = list.Where(a => a.Name.Contains(Q.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        if (!string.IsNullOrWhiteSpace(Folder)) list = list.Where(a => a.Folder == Folder).ToList();
+        list = Sort == "name" ? list.OrderBy(a => a.Name).ToList() : list.OrderByDescending(a => a.Id).ToList();
+        var secs = await Db.Sections.ToListAsync();
+        var qc = (await Db.Questions.GroupBy(q => q.SectionId).Select(g => new { Sid = g.Key, N = g.Count() }).ToListAsync()).ToDictionary(x => x.Sid, x => x.N);
+        var ps = await Db.Participants.GroupBy(p => new { p.AssessmentId, p.Status }).Select(g => new { g.Key.AssessmentId, g.Key.Status, N = g.Count() }).ToListAsync();
+        foreach (var a in list)
+        {
+            var ss = secs.Where(s => s.AssessmentId == a.Id).ToList();
+            var mine = ps.Where(p => p.AssessmentId == a.Id).ToList();
+            Rows.Add(new Row(a, ss.Sum(s => qc.GetValueOrDefault(s.Id)), ss.Count, ss.Sum(s => s.Minutes) + a.BufferMin,
+                mine.Where(p => p.Status == "InProgress").Sum(p => p.N), mine.Where(p => p.Status == "Completed").Sum(p => p.N), mine.Sum(p => p.N)));
+        }
+    }
+    public async Task<IActionResult> OnPostAsync(string act, int id, string? val)
+    {
+        if (act == "create")
+        {
+            var n = new Assessment { Name = string.IsNullOrWhiteSpace(val) ? "New Assessment" : val.Trim(), Key = Svc.NewKey(), Language = "en" };
+            Db.Assessments.Add(n); await Db.SaveChangesAsync();
+            return RedirectToPage("Composition", new { id = n.Id });
+        }
+        var a = await Db.Assessments.FindAsync(id); if (a == null) return RedirectToPage();
+        switch (act)
+        {
+            case "rename": if (!string.IsNullOrWhiteSpace(val)) a.Name = val.Trim(); break;
+            case "archive": a.IsArchived = true; break;
+            case "unarchive": a.IsArchived = false; break;
+            case "move": a.Folder = string.IsNullOrWhiteSpace(val) ? null : val.Trim(); break;
+            case "duplicate": await Svc.Duplicate(Db, id); break;
+            case "delete": await Svc.DeleteAssessment(Db, id, Env.ContentRootPath); break;
+        }
+        await Db.SaveChangesAsync();
+        return RedirectToPage(new { View });
+    }
+}
+<div class="ad-bar">
+    <form method="get" class="d-flex gap-2 flex-wrap flex-grow-1">
+        <input type="hidden" name="View" value="@View">
+        <div class="input-group" style="max-width:420px"><span class="input-group-text bg-white"><i class="bi bi-search"></i></span><input name="Q" value="@Q" class="form-control" placeholder="Search by assessment name"></div>
+        <select name="Sort" class="form-select" style="width:auto" onchange="this.form.submit()"><option value="new" selected="@(Sort == "new")">Sort by: Newest</option><option value="name" selected="@(Sort == "name")">Sort by: Name</option></select>
+        <select name="Folder" class="form-select" style="width:auto" onchange="this.form.submit()"><option value="">All folders</option>@foreach (var f in Folders) {<option value="@f" selected="@(Folder == f)">@f</option>}</select>
+        <div class="btn-group"><a class="btn btn-outline-secondary @(View != "archived" ? "active" : "")" href="/Admin?View=active">Active</a><a class="btn btn-outline-secondary @(View == "archived" ? "active" : "")" href="/Admin?View=archived">Archived</a></div>
+    </form>
+    <button class="wl-btn" type="button" onclick="act('create', 0, 'Assessment name')"><i class="bi bi-plus-lg"></i> Create Assessment</button>
+</div>
+<div class="mb-3 fw-semibold">Assessments <span class="badge rounded-pill bg-secondary-subtle text-dark">@Rows.Count</span></div>
+@foreach (var r in Rows)
+{
+    <div class="ad-row">
+        <div class="flex-grow-1">
+            <a class="ad-name" href="/Admin/Results?id=@r.A.Id">@r.A.Name</a>
+            <div class="ad-meta">
+                <span title="Questions"><i class="bi bi-question-square"></i> @r.Q</span><span class="sep">|</span>
+                <span title="Sections"><i class="bi bi-list-ul"></i> @r.S</span><span class="sep">|</span>
+                <span title="Duration"><i class="bi bi-clock"></i> @Svc.Dur(r.Min)</span>
+                @if (!string.IsNullOrWhiteSpace(r.A.Folder)) {<span class="badge bg-light text-dark border ms-2"><i class="bi bi-folder"></i> @r.A.Folder</span>}
+            </div>
+        </div>
+        <div class="ad-stat"><span>IN PROGRESS</span><b>@r.InProg</b></div>
+        <div class="ad-stat"><span>COMPLETED</span><b>@r.Done</b></div>
+        <a class="btn btn-light" href="/Admin/Share?id=@r.A.Id" title="Invite participants"><i class="bi bi-person-plus"></i></a>
+        <div class="dropdown">
+            <button class="btn btn-light" data-bs-toggle="dropdown"><i class="bi bi-three-dots-vertical"></i></button>
+            <ul class="dropdown-menu dropdown-menu-end shadow">
+                <li><a class="dropdown-item" href="/Admin/Settings?id=@r.A.Id"><i class="bi bi-sliders"></i> Change Settings</a></li>
+                <li><a class="dropdown-item" href="/t/@r.A.Key" target="_blank"><i class="bi bi-eye"></i> Preview Assessment</a></li>
+                <li><button class="dropdown-item" type="button" onclick='act("rename", @r.A.Id, "Assessment name", @Json.Serialize(r.A.Name))'><i class="bi bi-pencil-square"></i> Edit Assessment Name</button></li>
+                <li><a class="dropdown-item" href="/Admin/Composition?id=@r.A.Id"><i class="bi bi-pencil"></i> Edit Assessment</a></li>
+                <li><a class="dropdown-item" href="/Admin/Composition?id=@r.A.Id"><i class="bi bi-bar-chart"></i> View Assessment Composition</a></li>
+                <li><a class="dropdown-item" href="/Admin/Share?id=@r.A.Id"><i class="bi bi-share"></i> Share</a></li>
+                <li><button class="dropdown-item" type="button" onclick="act('duplicate', @r.A.Id)"><i class="bi bi-files"></i> Duplicate Assessment</button></li>
+                <li><a class="dropdown-item" href="/Admin/Results?id=@r.A.Id"><i class="bi bi-graph-up"></i> View Results</a></li>
+                <li><hr class="dropdown-divider"></li>
+                @if (r.A.IsArchived) {<li><button class="dropdown-item" type="button" onclick="act('unarchive', @r.A.Id)"><i class="bi bi-box-arrow-up"></i> Unarchive</button></li>}
+                else {<li><button class="dropdown-item" type="button" onclick="act('archive', @r.A.Id)"><i class="bi bi-archive"></i> Archive Assessment</button></li>}
+                <li><button class="dropdown-item" type="button" onclick='act("move", @r.A.Id, "Folder name (leave empty to remove from folder)", @Json.Serialize(r.A.Folder ?? ""))'><i class="bi bi-folder-symlink"></i> Move to Folder</button></li>
+                <li><button class="dropdown-item text-danger" type="button" onclick="act('delete', @r.A.Id)"><i class="bi bi-trash"></i> Delete Assessment</button></li>
+            </ul>
+        </div>
+    </div>
+}
+@if (!Rows.Any()) {<div class="text-muted text-center py-5">No assessments found.</div>}
+<form method="post" id="af"><input type="hidden" name="act"><input type="hidden" name="id"><input type="hidden" name="val"></form>
+<script>
+function act(a, id, prompt_, def) {
+    const f = document.getElementById('af'); let v = '';
+    if (prompt_) { v = window.prompt(prompt_, def || ''); if (v === null) return; }
+    if (a === 'delete' && !confirm('Delete this assessment together with ALL its participants and results? This cannot be undone.')) return;
+    f.act.value = a; f.id.value = id; f.val.value = v; f.submit();
+}
+</script>

@@ -1,0 +1,56 @@
+@page "/t/{key}/register"
+@{ Layout = "/Pages/Shared/_StepLayout.cshtml"; ViewData["Title"] = "Registration"; }
+@functions {
+    public AsmInfo? I; public string? Err;
+    [BindProperty] public string Email { get; set; } = "";
+    [BindProperty] public string FirstName { get; set; } = "";
+    [BindProperty] public string LastName { get; set; } = "";
+    [BindProperty] public DateTime? Dob { get; set; }
+    [BindProperty] public string? Phone { get; set; }
+    [BindProperty] public string? Gender { get; set; }
+    [BindProperty] public string? Country { get; set; }
+    [BindProperty] public bool Agree { get; set; }
+    async Task<bool> Load(string key)
+    {
+        I = await Svc.Info(Db, key); if (I == null) return false;
+        ViewData["Info"] = I; ViewData["Step"] = 2; return true;
+    }
+    public async Task<IActionResult> OnGetAsync(string key) => await Load(key) ? Page() : RedirectToPage("/T/Index", new { key });
+    public async Task<IActionResult> OnPostAsync(string key)
+    {
+        if (!await Load(key)) return RedirectToPage("/T/Index", new { key });
+        var email = (Email ?? "").Trim().ToLower();
+        if (!email.Contains('@') || email.Length > 200 || string.IsNullOrWhiteSpace(FirstName) || Dob == null) { Err = "Please fill in all required fields with valid values."; return Page(); }
+        if (!Agree) { Err = "Please accept the terms and conditions to continue."; return Page(); }
+        var a = I!.A;
+        var p = await Db.Participants.FirstOrDefaultAsync(x => x.AssessmentId == a.Id && x.Email == email);
+        if (p == null)
+        {
+            int code; do { code = Random.Shared.Next(100000000, 999999999); } while (await Db.Participants.AnyAsync(x => x.Code == code));
+            p = new Participant { AssessmentId = a.Id, Code = code, Token = Guid.NewGuid().ToString("N"), Email = email, FirstName = FirstName.Trim(), LastName = (LastName ?? "").Trim(),
+                Dob = Dob, Phone = (Phone ?? "").Trim(), Gender = Gender ?? "", Country = (Country ?? "").Trim() };
+            Db.Participants.Add(p); await Db.SaveChangesAsync();
+        }
+        Response.Cookies.Append("pt", p.Token, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Lax, Expires = DateTimeOffset.Now.AddDays(2) });
+        return p.Status is "Completed" or "Blocked" or "Stopped" ? RedirectToPage("/T/Done", new { key }) : RedirectToPage("/T/Run", new { key });
+    }
+}
+<div class="small text-muted mb-2">Fields marked with * are mandatory</div>
+@if (Err != null) {<div class="alert alert-danger py-2">@Err</div>}
+<form method="post">
+    <div class="row g-3">
+        <div class="col-12"><label class="form-label small mb-1">Email address*</label><input name="Email" type="email" class="form-control" value="@Email" placeholder="Enter email address" required></div>
+        <div class="col-md-6"><label class="form-label small mb-1">First name*</label><input name="FirstName" class="form-control" value="@FirstName" placeholder="Enter first name" required></div>
+        <div class="col-md-6"><label class="form-label small mb-1">Last name</label><input name="LastName" class="form-control" value="@LastName" placeholder="Enter last name"></div>
+        <div class="col-md-6"><label class="form-label small mb-1">Date of birth*</label><input name="Dob" type="date" class="form-control" value="@(Dob?.ToString("yyyy-MM-dd"))" required></div>
+        <div class="col-md-6"><label class="form-label small mb-1">Contact number</label><input name="Phone" class="form-control" value="@Phone" placeholder="Enter contact number"></div>
+        <div class="col-md-6"><label class="form-label small mb-1">Gender</label><select name="Gender" class="form-select"><option value="">Select gender</option><option>Male</option><option>Female</option><option>Other</option></select></div>
+        <div class="col-md-6"><label class="form-label small mb-1">Country</label><input name="Country" class="form-control" value="@Country" placeholder="Enter country"></div>
+    </div>
+    <div class="form-check my-3">
+        <input class="form-check-input" type="checkbox" name="Agree" value="true" id="agree">
+        <label class="form-check-label small" for="agree">I agree to the terms of service and privacy notice, I understand that my camera will be used for proctoring during the assessment, and I will not switch tabs, refresh the page or use unfair means.*</label>
+    </div>
+    <button class="wl-btn" id="go" disabled>Submit</button>
+</form>
+<script>const ag = document.getElementById('agree'), go = document.getElementById('go'); ag.onchange = () => go.disabled = !ag.checked;</script>

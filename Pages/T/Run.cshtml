@@ -1,0 +1,290 @@
+@page "/t/{key}/run"
+@using System.Text.Json
+@{ Layout = null; }
+@functions {
+    public Assessment A = null!; public Participant P = null!; public string DataJson = "";
+    public async Task<IActionResult> OnGetAsync(string key)
+    {
+        var info = await Svc.Info(Db, key, true);
+        var me = await Api.Me(Db, HttpContext);
+        if (info == null || me == null || me.AssessmentId != info.A.Id) return RedirectToPage("/T/Index", new { key });
+        await Svc.Sweep(Db, me);
+        if (me.Status is not ("YetToStart" or "InProgress")) return RedirectToPage("/T/Done", new { key });
+        A = info.A; P = me;
+        var secs = await Db.Sections.Where(s => s.AssessmentId == A.Id).OrderBy(s => s.Order).ToListAsync();
+        var ids = secs.Select(s => s.Id).ToList();
+        var qs = await Db.Questions.Where(q => ids.Contains(q.SectionId)).OrderBy(q => q.Order).ThenBy(q => q.Id).ToListAsync();
+        var runs = await Db.SectionRuns.Where(r => r.ParticipantId == P.Id).ToListAsync();
+        var saved = (await Db.Replies.Where(r => r.ParticipantId == P.Id).ToListAsync()).GroupBy(r => r.QuestionId).ToDictionary(g => g.Key.ToString(), g => g.First().Value);
+        var sections = secs.Select(s =>
+        {
+            var r = runs.FirstOrDefault(x => x.SectionId == s.Id);
+            return new
+            {
+                id = s.Id, name = s.Name, min = s.Minutes, kind = s.Kind, intro = s.Intro,
+                state = r == null ? "new" : r.FinishedAt != null ? "done" : "active",
+                left = r == null || r.FinishedAt != null ? 0 : Math.Max(0, (int)(s.Minutes * 60 - (DateTime.Now - r.StartedAt).TotalSeconds)),
+                qs = qs.Where(q => q.SectionId == s.Id).Select(q => new { id = q.Id, k = q.Kind, t = q.Text, a = q.A, b = q.B, c = q.C, d = q.D }).ToList()
+            };
+        }).ToList();
+        DataJson = JsonSerializer.Serialize(new { key, pid = P.Id, lang = A.Language, max = A.MaxViolations, viol = P.Violations, sections, saved });
+        return Page();
+    }
+}
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@A.Name</title><link rel="icon" href="/img/logo.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=Noto+Sans+Devanagari:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/site.css" asp-append-version="true"></head>
+<body class="ex noselect">
+
+<div class="cam big" id="camBox"><video id="pv" autoplay muted playsinline></video><span class="cam-tag" id="camTag">Camera off</span></div>
+
+<div id="v-gate" class="ex-center">
+    <div class="ex-card" style="max-width:640px">
+        <h4 class="mb-2">@A.Name</h4>
+        @if (!string.IsNullOrWhiteSpace(A.Instructions)) {<p class="text-muted">@A.Instructions</p>}
+        <ul class="small text-muted">
+            <li>First click <b>Enable Camera</b> and choose <b>Allow</b> in the browser</li>
+            <li>The assessment runs in full-screen. Do not switch tabs or windows</li>
+            <li>Copy, paste and right-click are disabled</li>
+            <li>Do not refresh the page. Your answers are saved automatically</li>
+            <li>The assessment is auto-submitted after @A.MaxViolations warnings</li>
+            <li>Each section has its own timer. Once you finish a section you cannot return to it</li>
+        </ul>
+        <select id="dev" class="form-select mb-2"></select>
+        <div id="msg" class="small mb-3 text-muted">Camera has not started yet.</div>
+        <div class="d-flex gap-2"><button id="cb" class="wl-btn wl-btn-o" type="button">Enable Camera</button><button id="go" class="wl-btn" type="button" disabled>Start Assessment</button></div>
+    </div>
+</div>
+
+<div id="v-pick" class="ex-center d-none">
+    <div class="ex-card" style="max-width:860px">
+        <div class="d-flex align-items-center gap-3 mb-1"><span class="ex-spin"></span><b style="font-size:1.1rem">All set. Ready to start? <span id="cd">50</span> seconds</b></div>
+        <div class="text-muted small mb-3">Select the section you want to attempt first, then click “Start section”.</div>
+        <div class="table-responsive"><table class="table ex-table" id="ptab"></table></div>
+        <button id="pgo" class="wl-btn" type="button">Start section</button>
+    </div>
+</div>
+
+<div id="v-intro" class="ex-center d-none">
+    <div class="ex-card" style="max-width:900px">
+        <div class="d-flex justify-content-between align-items-center"><h5 class="mb-0" id="iname"></h5><span class="text-muted">Section time: <b id="itime">--:--:--</b></span></div>
+        <hr><p id="itext" style="line-height:1.8;white-space:pre-line"></p>
+        <button id="igo" class="wl-btn" type="button">Proceed to assessment</button>
+    </div>
+</div>
+
+<div id="v-exam" class="d-none">
+    <div class="ex-head">
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+            <img src="/img/logo.png" alt="" class="ex-logo">
+            <div><small>@P.Name</small><div class="ex-an">@A.Name <span class="ex-save"><i class="bi bi-cloud-check"></i> <span id="saved">Saved just now</span></span></div></div>
+        </div>
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+            <span><i class="bi bi-clock"></i> Section time: <b id="stime">00:00:00</b></span>
+            <span>Warnings <b id="v">@P.Violations</b>/@A.MaxViolations</span>
+            <button id="fs" type="button" class="ex-btn-o d-none">Return to fullscreen</button>
+            <button id="endall" type="button" class="ex-btn-o">End assessment</button>
+        </div>
+    </div>
+    <div class="ex-wrap">
+        <div class="ex-sub">
+            <span class="ex-secname" id="sname"></span>
+            <div class="ex-pal" id="pal"></div>
+            <button id="nx" type="button" class="ex-next">Next</button>
+        </div>
+        <div class="ex-att" id="att"></div>
+        <div class="ex-main" id="qbox"></div>
+        <div class="ex-nav"><button id="pr" type="button" class="ex-btn-l"><i class="bi bi-arrow-left"></i> Previous</button><button id="nx2" type="button" class="wl-btn">Next <i class="bi bi-arrow-right"></i></button></div>
+    </div>
+</div>
+
+<div id="warn" class="ex-warn d-none">
+    <div class="ex-warn-card">
+        <div class="ex-warn-ic"><i class="bi bi-exclamation-triangle-fill"></i></div>
+        <h4>Full-screen mode exited</h4>
+        <p>This assessment must be taken in full-screen mode. Making the window smaller or leaving full screen is recorded as a warning.</p>
+        <p class="small text-muted mb-4">Warnings so far: <b id="wcount">0</b> / @A.MaxViolations. The assessment is submitted automatically when the limit is reached. Your timer keeps running.</p>
+        <button id="wgo" type="button" class="wl-btn">Return to full screen</button>
+    </div>
+</div>
+
+<script src="/js/cam.js" asp-append-version="true"></script>
+<script>
+const D = @Html.Raw(DataJson);
+const T0 = Date.now();
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = s => String(s == null ? '' : s).split('```').map((p, i) => i % 2
+    ? '<pre class="ex-code">' + esc(p.replace(/^\n+|\n+$/g, '')) + '</pre>'
+    : esc(p.replace(/^\n+|\n+$/g, '')).replace(/`([^`\n]+)`/g, '<code>$1</code>')).join('');
+const post = (u, o) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o || {}) }).then(r => r.ok ? r.json().catch(() => ({})) : null).catch(() => null);
+const ans = D.saved, flags = new Set(JSON.parse(sessionStorage.getItem('fl' + D.pid) || '[]'));
+let cur = null, qi = 0, endAt = 0, secTimer = null, cdTimer = null, running = false, done = false, last = 0, stream = null, camLost = false, savedAt = Date.now();
+const VIEWS = ['gate', 'pick', 'intro', 'exam'];
+const show = v => VIEWS.forEach(x => $('v-' + x).classList.toggle('d-none', x !== v));
+const ask = m => { last = Date.now() + 3000; const r = confirm(m); last = Date.now(); return r; };
+const hms = s => [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(n => String(n).padStart(2, '0')).join(':');
+function goDone() { done = true; onbeforeunload = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => { }); location.href = '/t/' + D.key + '/done'; }
+
+// ---------- sections ----------
+function showPick() {
+    const open = D.sections.filter(s => s.state !== 'done');
+    if (!open.length) return finishAll();
+    $('ptab').innerHTML = '<thead><tr><th></th><th>Section name</th><th>No. of questions</th><th>Duration</th></tr></thead><tbody>' +
+        D.sections.map(s => { const dn = s.state === 'done'; return '<tr class="' + (dn ? 'text-muted' : '') + '"><td><input type="radio" name="sec" value="' + s.id + '"' + (dn ? ' disabled' : '') + (s.id === open[0].id ? ' checked' : '') + '></td><td>' + esc(s.name) + (dn ? ' <span class="badge bg-success ms-1">Completed</span>' : '') + '</td><td>' + s.qs.length + ' questions</td><td>' + s.min + ' minutes</td></tr>'; }).join('') + '</tbody>';
+    show('pick'); let n = 50; $('cd').textContent = n; clearInterval(cdTimer);
+    cdTimer = setInterval(() => { n--; $('cd').textContent = n; if (n <= 0) startPicked(); }, 1000);
+}
+async function startPicked() {
+    clearInterval(cdTimer);
+    const r = document.querySelector('input[name=sec]:checked'); if (!r) return;
+    const s = D.sections.find(x => x.id == r.value); $('pgo').disabled = true;
+    const res = await post('/api/c/start', { sectionId: s.id }); $('pgo').disabled = false;
+    if (!res) { alert('Could not start the section. The page will reload.'); onbeforeunload = null; location.reload(); return; }
+    enterSection(s, res.left);
+}
+function enterSection(s, left) {
+    cur = s; s.state = 'active'; qi = 0; endAt = Date.now() + left * 1000;
+    clearInterval(secTimer); secTimer = setInterval(tickSec, 1000); tickSec();
+    if (s.intro && !s.qs.some(q => ans[q.id])) { $('iname').textContent = s.name; $('itext').textContent = s.intro; show('intro'); } else openExam();
+}
+function tickSec() {
+    const left = Math.max(0, Math.round((endAt - Date.now()) / 1000));
+    $('stime').textContent = hms(left); $('itime').textContent = hms(left);
+    if (left <= 0) { clearInterval(secTimer); endSection(true); }
+}
+function openExam() {
+    $('sname').textContent = (D.sections.indexOf(cur) + 1) + '. ' + cur.name;
+    const f = cur.qs.findIndex(q => !ans[q.id]); qi = f < 0 ? 0 : f;
+    $('pal').innerHTML = cur.qs.map((q, i) => '<button type="button" class="ex-pn" data-i="' + i + '">' + (i + 1) + '</button>').join('');
+    show('exam'); render();
+}
+async function endSection(auto) {
+    if (!cur) return;
+    if (!auto) { const un = cur.qs.filter(q => !ans[q.id]).length; if (!ask((un ? 'You have ' + un + ' unanswered question(s) in this section. ' : '') + 'Finish this section? You will not be able to return to it.')) return; }
+    clearInterval(secTimer); const s = cur; cur = null;
+    const r = await post('/api/c/endsection', { sectionId: s.id }); s.state = 'done';
+    if (r && r.done) return goDone();
+    if (D.sections.every(x => x.state === 'done')) return finishAll();
+    showPick();
+}
+async function finishAll() { clearInterval(secTimer); clearInterval(cdTimer); await post('/api/c/end'); goDone(); }
+
+// ---------- question view ----------
+function setSaved(bad) {
+    const s = Math.round((Date.now() - savedAt) / 1000);
+    $('saved').textContent = bad ? 'Not saved - check your connection' : (s < 10 ? 'Saved just now' : 'Saved ' + s + ' seconds ago');
+}
+function render() {
+    const q = cur.qs[qi], v = ans[q.id] || 0, n = cur.qs.length;
+    const rev = '<button type="button" class="ex-lnk" id="rev"><i class="bi bi-bookmark' + (flags.has(q.id) ? '-fill' : '') + '"></i> Revisit later</button>';
+    const clr = '<button type="button" class="ex-lnk" id="clr"><i class="bi bi-eraser"></i> Clear response</button>';
+    let h;
+    if (q.k === 'pair') {
+        const hi = D.lang === 'hi';
+        const L = hi ? ['अधिकतर मेरी तरह', 'कुछ-कुछ मेरी तरह', 'तटस्थ', 'कुछ-कुछ मेरी तरह', 'अधिकतर मेरी तरह'] : ['Mostly like me', 'Somewhat like me', 'Neutral', 'Somewhat like me', 'Mostly like me'];
+        h = '<div class="ex-q"><div class="d-flex justify-content-between align-items-center"><span class="ex-qn">Question ' + (qi + 1) + '</span>' + rev + '</div><div class="my-4 ex-txt">' + fmt(q.t) + '</div><div class="text-end mb-2">' + clr + '</div>' +
+            '<div class="table-responsive"><table class="ex-pair"><tr><th colspan="2">' + esc(q.a) + '</th><th class="text-center">' + (hi ? 'या' : 'or') + '</th><th colspan="2">' + esc(q.b) + '</th></tr><tr>' +
+            L.map((t, i) => '<td><label><input type="radio" name="o" value="' + (i + 1) + '"' + (v === i + 1 ? ' checked' : '') + '> ' + t + '</label></td>').join('') + '</tr></table></div></div>';
+    } else {
+        const opts = [q.a, q.b, q.c, q.d].map((t, i) => t ? '<label class="ex-opt' + (v === i + 1 ? ' sel' : '') + '"><input type="radio" name="o" value="' + (i + 1) + '"' + (v === i + 1 ? ' checked' : '') + '> <span class="ex-txt">' + fmt(t) + '</span></label>' : '').join('');
+        h = '<div class="ex-split"><div class="ex-l"><div class="d-flex justify-content-between align-items-center"><span class="ex-qn">Question ' + (qi + 1) + '</span>' + rev + '</div><div class="mt-4 ex-txt">' + fmt(q.t) + '</div></div>' +
+            '<div class="ex-r"><div class="d-flex justify-content-between align-items-center mb-3"><span>Select one option</span>' + clr + '</div>' + opts + '</div></div>';
+    }
+    $('qbox').innerHTML = h;
+    $('qbox').querySelectorAll('input[name=o]').forEach(r => r.onchange = () => setAns(q, +r.value));
+    $('clr').onclick = () => setAns(q, 0);
+    $('rev').onclick = () => { flags.has(q.id) ? flags.delete(q.id) : flags.add(q.id); sessionStorage.setItem('fl' + D.pid, JSON.stringify([...flags])); render(); };
+    const lbl = qi === n - 1 ? 'Finish section' : 'Next';
+    $('nx').textContent = lbl; $('nx2').innerHTML = lbl + ' <i class="bi bi-arrow-right"></i>'; $('pr').disabled = qi === 0;
+    $('att').textContent = 'Attempted: ' + cur.qs.filter(x => ans[x.id]).length + '/' + n;
+    document.querySelectorAll('.ex-pn').forEach((b, i) => {
+        const x = cur.qs[i]; b.classList.toggle('cur', i === qi); b.classList.toggle('ok', !!ans[x.id]); b.classList.toggle('fl', flags.has(x.id));
+        if (i === qi) b.scrollIntoView({ block: 'nearest', inline: 'center' });
+    });
+}
+async function setAns(q, v) {
+    if (v) ans[q.id] = v; else delete ans[q.id];
+    render();
+    const r = await post('/api/c/answer', { questionId: q.id, value: v });
+    if (r) savedAt = Date.now(); setSaved(!r);
+}
+const go_ = i => { qi = Math.max(0, Math.min(cur.qs.length - 1, i)); render(); };
+const next = () => qi < cur.qs.length - 1 ? go_(qi + 1) : endSection(false);
+$('nx').onclick = $('nx2').onclick = next;
+$('pr').onclick = () => go_(qi - 1);
+$('pal').onclick = e => { const b = e.target.closest('.ex-pn'); if (b) go_(+b.dataset.i); };
+$('igo').onclick = openExam; $('pgo').onclick = startPicked;
+$('endall').onclick = () => { if (ask('End the entire assessment now? Sections you have not completed will stay as they are.')) finishAll(); };
+setInterval(() => cur && $('saved') && setSaved(false), 10000);
+
+// ---------- proctoring + camera (unchanged behaviour) ----------
+async function log(type, counts = true) {
+    if (!running || done) return;
+    const r = await post('/proctor/event', { type, counts });
+    if (r && counts && r.violations !== undefined) {
+        $('v').textContent = r.violations;
+        if (r.terminated) goDone();
+    }
+}
+function leave(t) { if (Date.now() - last < 1500) return; last = Date.now(); log(t); }
+function snap() {
+    const s = Cam.snapshot($('pv')); if (!s || !running || done) return;
+    if (s.bright < 20) log('camera_covered', false);
+    post('/proctor/snap', { image: s.image });
+}
+function health() {
+    const t = Cam.stream && Cam.stream.getVideoTracks()[0];
+    const bad = !t || t.readyState !== 'live' || t.muted;
+    if (bad && !camLost) { camLost = true; $('camBox').classList.remove('live'); $('camTag').textContent = 'CAMERA OFF'; log('camera_off'); }
+    if (!bad && camLost) { camLost = false; $('camBox').classList.add('live'); $('camTag').textContent = '● LIVE'; }
+}
+$('cb').onclick = async () => {
+    $('msg').className = 'small mb-3 text-muted'; $('msg').textContent = 'Starting camera... Please click Allow.'; $('go').disabled = true;
+    try {
+        stream = await Cam.open($('pv'), $('dev'), (sn, err) => {
+            const bad = !sn || sn.bright < 8;
+            $('go').disabled = bad; $('camBox').classList.toggle('live', !bad); $('camTag').textContent = bad ? 'NO PICTURE' : '● LIVE';
+            $('msg').className = 'small mb-3 ' + (bad ? 'text-danger' : 'text-success');
+            $('msg').textContent = err || (bad ? 'The camera picture is black. Select your real (laptop/USB) camera from the dropdown above; if you use a virtual camera (OBS/ManyCam etc.), start its source.' : 'Camera OK ✓ Now click Start Assessment.');
+        });
+        $('cb').textContent = 'Restart Camera';
+    } catch (e) { $('msg').className = 'small mb-3 text-danger'; $('msg').textContent = e.message; }
+};
+$('go').onclick = async () => {
+    try { await document.documentElement.requestFullscreen(); } catch (e) { }
+    $('camBox').className = 'cam mini live'; running = true;
+    setTimeout(snap, 1500); setInterval(snap, 15000); setInterval(health, 5000);
+    setInterval(async () => { const r = await post('/api/c/ping'); if (r && r.status && r.status !== 'InProgress' && r.status !== 'YetToStart') goDone(); }, 20000);
+    onbeforeunload = e => { e.preventDefault(); return ''; };
+    const act = D.sections.find(s => s.state === 'active');
+    if (act) enterSection(act, Math.max(0, act.left - Math.round((Date.now() - T0) / 1000))); else showPick();
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden) leave('tab_switch'); });
+addEventListener('blur', () => leave('window_blur'));
+function updateWarn() {
+    const out = running && !done && !document.fullscreenElement;
+    $('warn').classList.toggle('d-none', !out);
+    if (out) $('wcount').textContent = $('v').textContent;
+}
+document.addEventListener('fullscreenchange', () => {
+    const out = !document.fullscreenElement; $('fs').classList.toggle('d-none', !(out && running && !done));
+    if (out) leave('fullscreen_exit');
+    updateWarn();
+});
+addEventListener('resize', updateWarn); setInterval(updateWarn, 2000);
+$('wgo').onclick = () => document.documentElement.requestFullscreen().catch(() => { });
+$('fs').onclick = () => document.documentElement.requestFullscreen().catch(() => { });
+['copy', 'cut', 'paste', 'contextmenu', 'selectstart', 'dragstart'].forEach(ev => document.addEventListener(ev, x => {
+    x.preventDefault(); if (ev !== 'selectstart' && ev !== 'dragstart') log('blocked_' + ev, false);
+}));
+document.addEventListener('keydown', e => {
+    const k = e.key.toLowerCase();
+    if (e.key === 'F12' || ((e.ctrlKey || e.metaKey) && (['c', 'v', 'x', 'u', 'p', 's'].includes(k) || (e.shiftKey && k === 'i')))) e.preventDefault();
+});
+</script>
+</body></html>

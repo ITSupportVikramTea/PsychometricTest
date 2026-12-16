@@ -1,0 +1,44 @@
+@page "/t/{key}/check"
+@{ Layout = "/Pages/Shared/_StepLayout.cshtml"; ViewData["Title"] = "System Check"; }
+@functions {
+    public AsmInfo? I; public string K = "";
+    public async Task<IActionResult> OnGetAsync(string key)
+    {
+        K = key; I = await Svc.Info(Db, key);
+        if (I == null) return RedirectToPage("/T/Index", new { key });
+        ViewData["Info"] = I; ViewData["Step"] = 1;
+        return Page();
+    }
+}
+<h3 class="st-h">System Check</h3>
+<div class="cam med" id="camBox"><video id="pv" autoplay muted playsinline></video><span class="cam-tag" id="tag">Camera off</span></div>
+<ul class="list-group mb-3">
+    <li class="list-group-item d-flex justify-content-between">Secure connection (HTTPS/localhost)<span id="c1">-</span></li>
+    <li class="list-group-item d-flex justify-content-between">Camera access<span id="c2">-</span></li>
+    <li class="list-group-item d-flex justify-content-between">Camera image clear (brightness)<span id="c3">-</span></li>
+    <li class="list-group-item d-flex justify-content-between">Full-screen support<span id="c4">-</span></li>
+</ul>
+<select id="dev" class="form-select mb-2"></select>
+<div id="msg" class="small mb-3"></div>
+<div class="d-flex gap-2 flex-wrap">
+    <button id="b" type="button" class="wl-btn wl-btn-o">Test Camera</button>
+    <a class="wl-btn" href="/t/@K/register">Proceed</a>
+</div>
+<script src="/js/cam.js" asp-append-version="true"></script>
+<script>
+const $ = id => document.getElementById(id), ok = '✅', bad = '❌';
+$('c1').textContent = window.isSecureContext ? ok : bad;
+$('c4').textContent = document.documentElement.requestFullscreen ? ok : bad;
+$('b').onclick = async () => {
+    $('msg').className = 'small mb-3 text-muted'; $('msg').textContent = 'Starting camera... Please click Allow when the browser asks for permission.';
+    try {
+        await Cam.open($('pv'), $('dev'), (sn, err) => {
+            const black = !sn || sn.bright < 8;
+            $('c2').textContent = ok; $('camBox').classList.toggle('live', !black); $('tag').textContent = black ? 'NO PICTURE' : '● LIVE';
+            $('c3').textContent = black ? '❌ Black screen' : (sn.bright > 40 ? ok : '⚠ Increase lighting');
+            $('msg').className = 'small mb-3 ' + (black ? 'text-danger' : 'text-success');
+            $('msg').textContent = err || (black ? 'The picture is black. Select your real (laptop/USB) camera from the dropdown. If you use a virtual camera (OBS/ManyCam etc.), start its source.' : 'Camera is working. You are ready for the assessment.');
+        });
+    } catch (e) { $('c2').textContent = bad; $('msg').className = 'small mb-3 text-danger'; $('msg').textContent = e.message; }
+};
+</script>

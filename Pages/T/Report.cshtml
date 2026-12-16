@@ -1,0 +1,13 @@
+@page "/t/{key}/report"
+@{ Layout = "/Pages/Shared/_ReportLayout.cshtml"; ViewData["Title"] = "My Report"; }
+@functions {
+    public ReportVm? Vm;
+    public async Task<IActionResult> OnGetAsync(string key)
+    {
+        var info = await Svc.Info(Db, key, true); var p = await Api.Me(Db, HttpContext);
+        if (info == null || p == null || p.AssessmentId != info.A.Id || p.Status != "Completed" || !(info.A.ShowResult || p.ResultShared)) return RedirectToPage("/T/Index", new { key });
+        Vm = await Svc.Report(Db, p); ViewData["Back"] = "/t/" + key + "/done";
+        return Page();
+    }
+}
+<partial name="_Report" model="Vm" />

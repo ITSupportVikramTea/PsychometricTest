@@ -1,0 +1,23 @@
+@page
+@{ ViewData["Title"] = "Proctoring"; }
+@functions {
+    public Participant? P; public List<ProctorEvent> Ev = new(); public List<string> Snaps = new();
+    public async Task<IActionResult> OnGetAsync(int pid)
+    {
+        P = await Db.Participants.FindAsync(pid); if (P == null) return RedirectToPage("Index");
+        Ev = await Db.ProctorEvents.Where(e => e.ParticipantId == pid).OrderBy(e => e.At).ToListAsync();
+        var d = System.IO.Path.Combine(Env.ContentRootPath, "App_Data", "snaps", pid.ToString());
+        if (Directory.Exists(d)) Snaps = Directory.GetFiles(d, "*.jpg").Select(f => System.IO.Path.GetFileName(f)).OrderBy(x => x).Select(x => x!).ToList();
+        return Page();
+    }
+}
+<a href="/Admin/Results?id=@P!.AssessmentId" class="small text-decoration-none">&larr; Results</a>
+<h4 class="my-3">Proctoring - @P.Name <small class="text-muted fs-6">@P.Email</small></h4>
+<div class="row g-4">
+    <div class="col-lg-4"><div class="ad-card"><h6>Events (@Ev.Count) &nbsp; Warnings: @P.Violations</h6>
+        <table class="table table-sm mb-0">@foreach (var e in Ev) {<tr><td class="text-muted small">@e.At.ToString("HH:mm:ss")</td><td>@e.Type.Replace("_", " ")</td></tr>}
+        @if (!Ev.Any()) {<tr><td class="text-muted">No events recorded.</td></tr>}</table></div></div>
+    <div class="col-lg-8"><div class="ad-card"><h6>Camera snapshots (@Snaps.Count)</h6>
+        <div class="d-flex flex-wrap gap-2">@foreach (var f in Snaps) {<a href="/admin/snap/@P.Id/@f" target="_blank"><img src="/admin/snap/@P.Id/@f" style="width:150px;border-radius:8px" loading="lazy"></a>}
+        @if (!Snaps.Any()) {<span class="text-muted small">No snapshots.</span>}</div></div></div>
+</div>

@@ -1,0 +1,53 @@
+@page
+@{ Layout = "/Pages/Shared/_AuthLayout.cshtml"; }
+@functions {
+    [BindProperty] public string Email { get; set; } = "";
+    [BindProperty] public string Password { get; set; } = "";
+    [BindProperty] public string Otp { get; set; } = "";
+    [BindProperty] public int Uid { get; set; }
+    public string? Err, Hint; public bool Stage2;
+    public async Task<IActionResult> OnPostAsync(string? step)
+    {
+        if (step == "otp")
+        {
+            var u = await Db.Users.FindAsync(Uid); Stage2 = true;
+            if (u == null || u.OtpHash == null || u.OtpExpiry < DateTime.Now || u.OtpTries >= 5) { Err = "The code has expired. Please sign in again."; Stage2 = false; return Page(); }
+            u.OtpTries++;
+            if (Auth.Sha(Otp.Trim()) != u.OtpHash) { await Db.SaveChangesAsync(); Err = "Incorrect code. Please try again."; return Page(); }
+            u.OtpHash = null; u.OtpTries = 0; await Db.SaveChangesAsync();
+            await Auth.SignIn(HttpContext, u);
+            return RedirectToPage("/Admin/Index");
+        }
+        var e = Email.Trim().ToLower();
+        var user = await Db.Users.FirstOrDefaultAsync(x => x.Email == e);
+        if (user == null || !user.IsActive || Auth.H.VerifyHashedPassword(user, user.PasswordHash, Password) == PasswordVerificationResult.Failed)
+        { Err = "Invalid email or password"; return Page(); }
+        var code = Auth.NewOtp();
+        user.OtpHash = Auth.Sha(code); user.OtpExpiry = DateTime.Now.AddMinutes(10); user.OtpTries = 0; await Db.SaveChangesAsync();
+        bool sent = false;
+        try { sent = await Auth.Mail(Cfg, user.Email, "Your sign-in code", "Your one-time sign-in code is " + code + ". It is valid for 10 minutes."); } catch { }
+        if (!sent) Hint = "Email (SMTP) is not configured, so the code is shown here for testing: " + code;
+        Stage2 = true; Uid = user.Id; Email = e;
+        return Page();
+    }
+}
+@if (Err != null) {<div class="alert alert-danger py-2">@Err</div>}
+@if (Hint != null) {<div class="alert alert-warning py-2 small">@Hint</div>}
+@if (!Stage2)
+{
+    <form method="post">
+        <div class="mb-3"><label class="form-label">Email</label><input name="Email" type="email" class="form-control" placeholder="you@company.com" required></div>
+        <div class="mb-4"><label class="form-label">Password</label><input name="Password" type="password" class="form-control" placeholder="••••••••" required></div>
+        <button class="btn btn-main w-100">Continue</button>
+    </form>
+}
+else
+{
+    <form method="post" asp-route-step="otp">
+        <input type="hidden" name="Uid" value="@Uid">
+        <p class="small text-muted">Enter the 6-digit code sent to your email.</p>
+        <div class="mb-4"><label class="form-label">One-time code</label><input name="Otp" class="form-control text-center fs-4" maxlength="6" inputmode="numeric" autocomplete="one-time-code" required autofocus></div>
+        <button class="btn btn-main w-100">Verify &amp; Sign in</button>
+        <div class="text-center mt-3"><a href="/Login" class="small">Back</a></div>
+    </form>
+}

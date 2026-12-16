@@ -1,0 +1,34 @@
+@page
+@{ ViewData["Title"] = "Invite Participants"; }
+@functions {
+    [BindProperty(SupportsGet = true)] public int Id { get; set; }
+    [BindProperty] public string? Emails { get; set; }
+    public Assessment? A; public string Link = ""; public string? Msg; public bool Warn;
+    public async Task<IActionResult> OnGetAsync() { A = await Db.Assessments.FindAsync(Id); if (A == null) return RedirectToPage("Index"); Link = L(); return Page(); }
+    string L() => $"{Request.Scheme}://{Request.Host}/t/{A!.Key}";
+    public async Task<IActionResult> OnPostAsync()
+    {
+        A = await Db.Assessments.FindAsync(Id); if (A == null) return RedirectToPage("Index"); Link = L();
+        var list = (Emails ?? "").Split(new[] { '\n', '\r', ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Contains('@')).Distinct().ToList();
+        if (list.Count == 0) { Msg = "Please enter at least one valid email address."; Warn = true; return Page(); }
+        int ok = 0;
+        try { foreach (var e in list) if (await Auth.Mail(Cfg, e, "Invitation: " + A.Name, "Hello,\n\nYou are invited to take the assessment \"" + A.Name + "\".\nOpen this link to begin:\n" + Link + "\n\nTip: use a laptop with a working camera and a stable internet connection.")) ok++; else break; }
+        catch (Exception ex) { Msg = "Could not send email: " + ex.Message; Warn = true; return Page(); }
+        if (ok == 0) { Msg = "Email (SMTP) is not configured in appsettings.json, so no emails were sent. Copy the link above and share it manually."; Warn = true; }
+        else Msg = $"Invitation sent to {ok} participant(s).";
+        return Page();
+    }
+}
+<a href="/Admin" class="small text-decoration-none">&larr; Assessments</a>
+<h4 class="my-3">Invite Participants <small class="text-muted fs-6">- @A!.Name</small></h4>
+<div class="ad-card mb-4" style="max-width:760px">
+    <label class="form-label fw-semibold">Assessment link</label>
+    <div class="input-group"><input id="lnk" class="form-control" value="@Link" readonly><button class="btn btn-outline-primary" type="button" onclick="navigator.clipboard.writeText(document.getElementById('lnk').value); this.textContent='Copied'">Copy</button></div>
+    <div class="small text-muted mt-2">Anyone with this link can register and take the assessment. Participants who register with the same email resume their own attempt.</div>
+</div>
+<form method="post" class="ad-card" style="max-width:760px">
+    <label class="form-label fw-semibold">Send invitations by email</label>
+    @if (Msg != null) {<div class="alert @(Warn ? "alert-warning" : "alert-success") py-2 small">@Msg</div>}
+    <textarea name="Emails" rows="4" class="form-control mb-3" placeholder="One email address per line"></textarea>
+    <button class="wl-btn">Send invitations</button>
+</form>

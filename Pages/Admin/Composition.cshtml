@@ -1,0 +1,178 @@
+@page
+@{ ViewData["Title"] = "Assessment Composition"; }
+@functions {
+    [BindProperty(SupportsGet = true)] public int Id { get; set; }
+    [BindProperty(SupportsGet = true)] public int? S { get; set; }
+    public Assessment? A; public List<Section> Secs = new(); public Dictionary<int, List<Question>> Qs = new(); public string? Msg;
+    async Task<bool> Load()
+    {
+        A = await Db.Assessments.FindAsync(Id); if (A == null) return false;
+        Secs = await Db.Sections.Where(s => s.AssessmentId == Id).OrderBy(s => s.Order).ToListAsync();
+        var ids = Secs.Select(s => s.Id).ToList();
+        var qs = await Db.Questions.Where(q => ids.Contains(q.SectionId)).OrderBy(q => q.Order).ThenBy(q => q.Id).ToListAsync();
+        Qs = Secs.ToDictionary(s => s.Id, s => qs.Where(q => q.SectionId == s.Id).ToList());
+        return true;
+    }
+    public async Task<IActionResult> OnGetAsync() => await Load() ? Page() : RedirectToPage("Index");
+    public IActionResult OnGetTemplate(string kind)
+    {
+        var t = kind == "pair"
+            ? "competency,left statement,right statement,left is desirable (1 or 0),prompt (optional)\nIntegrity,I tell the truth even when it is difficult.,I sometimes hide facts to avoid trouble.,0,\n"
+            : "competency,question,option 1,option 2,option 3,option 4,points (e.g. 4;2;0;1)\nClosing,\"Scenario text here\",Option A,Option B,Option C,Option D,4;2;0;1\n";
+        return File(new System.Text.UTF8Encoding(true).GetPreamble().Concat(System.Text.Encoding.UTF8.GetBytes(t)).ToArray(), "text/csv", kind + "-questions-template.csv");
+    }
+    string F(string k) => Request.Form[k].ToString().Trim();
+    public async Task<IActionResult> OnPostAsync(string act, int sid, int qid, IFormFile? file)
+    {
+        if (!await Load()) return RedirectToPage("Index");
+        var sec = Secs.FirstOrDefault(s => s.Id == sid);
+        switch (act)
+        {
+            case "addsection":
+                if (F("name") == "") { Msg = "Section name is required."; break; }
+                Db.Sections.Add(new Section { AssessmentId = Id, Order = (Secs.Count == 0 ? 0 : Secs.Max(s => s.Order)) + 1, Name = F("name"), Minutes = int.TryParse(F("minutes"), out var m) && m > 0 ? m : 25, Kind = F("kind") == "mcq" ? "mcq" : "pair", Intro = F("intro") });
+                await Db.SaveChangesAsync(); break;
+            case "savesection" when sec != null:
+                sec.Name = F("name") == "" ? sec.Name : F("name"); sec.Minutes = int.TryParse(F("minutes"), out var m2) && m2 > 0 ? m2 : sec.Minutes; sec.Intro = F("intro");
+                await Db.SaveChangesAsync(); break;
+            case "delsection" when sec != null:
+                await DelQs(Qs[sec.Id].Select(q => q.Id).ToList()); Db.Sections.Remove(sec); await Db.SaveChangesAsync(); break;
+            case "clearsection" when sec != null:
+                await DelQs(Qs[sec.Id].Select(q => q.Id).ToList()); break;
+            case "delq":
+                await DelQs(new List<int> { qid }); break;
+            case "addq" when sec != null:
+                {
+                    var q = new Question { SectionId = sec.Id, Order = (Qs[sec.Id].Count == 0 ? 0 : Qs[sec.Id].Max(x => x.Order)) + 1, Kind = sec.Kind, Competency = F("competency"), Text = F("text"), A = F("a"), B = F("b"), C = F("c"), D = F("d"), Points = F("points").Replace(';', ','), Reverse = F("reverse") == "true" };
+                    if (sec.Kind == "pair" && (q.A == "" || q.B == "")) { Msg = "Both statements are required."; break; }
+                    if (sec.Kind == "mcq" && (q.Text == "" || q.A == "" || q.B == "")) { Msg = "Question text and at least two options are required."; break; }
+                    Db.Questions.Add(q); await Db.SaveChangesAsync(); break;
+                }
+            case "import" when sec != null:
+                if (file == null || file.Length == 0) { Msg = "Please choose a CSV file."; break; }
+                using (var rd = new StreamReader(file.OpenReadStream(), System.Text.Encoding.UTF8, true))
+                {
+                    var rows = Svc.Csv(await rd.ReadToEndAsync()); if (rows.Count > 0 && rows[0][0].Trim().ToLower().StartsWith("competency")) rows.RemoveAt(0);
+                    int order = Qs[sec.Id].Count == 0 ? 0 : Qs[sec.Id].Max(x => x.Order), n = 0;
+                    string C(List<string> r, int i) => i < r.Count ? r[i].Trim() : "";
+                    foreach (var r in rows)
+                    {
+                        var q = new Question { SectionId = sec.Id, Order = ++order, Kind = sec.Kind, Competency = C(r, 0) };
+                        if (sec.Kind == "pair") { q.A = C(r, 1); q.B = C(r, 2); q.Reverse = C(r, 3) == "1"; q.Text = C(r, 4) == "" ? "Select the option that applies most to you." : C(r, 4); if (q.A == "" || q.B == "") continue; }
+                        else { q.Text = C(r, 1); q.A = C(r, 2); q.B = C(r, 3); q.C = C(r, 4); q.D = C(r, 5); q.Points = C(r, 6).Replace(';', ','); if (q.Text == "" || q.A == "" || q.B == "") continue; }
+                        Db.Questions.Add(q); n++;
+                    }
+                    await Db.SaveChangesAsync(); Msg = $"Imported {n} question(s).";
+                }
+                break;
+        }
+        await Load(); S = sid == 0 ? S : sid;
+        return Page();
+    }
+    async Task DelQs(List<int> ids)
+    {
+        if (ids.Count == 0) return;
+        await Db.Replies.Where(r => ids.Contains(r.QuestionId)).ExecuteDeleteAsync();
+        await Db.Questions.Where(q => ids.Contains(q.Id)).ExecuteDeleteAsync();
+    }
+    static string Cut(string s) => s.Length > 90 ? s[..90] + "…" : s;
+}
+<a href="/Admin" class="small text-decoration-none">&larr; Assessments</a>
+<h4 class="my-3">@A!.Name</h4>
+@if (Msg != null) {<div class="alert alert-info py-2">@Msg</div>}
+@{
+    var allQ = Qs.Values.SelectMany(x => x).ToList();
+    var skills = allQ.Select(q => q.Competency.Trim()).Where(x => x != "").Distinct().Count();
+    var marks = allQ.Sum(q => Svc.QMax(q));
+}
+<div class="ad-card mb-4">
+    <div class="text-muted small mb-1">ASSESSMENT DURATION</div>
+    <div class="fs-5 fw-semibold mb-3">@Svc.Dur(Secs.Sum(s => s.Minutes) + A.BufferMin)</div>
+    <div class="row text-center g-3">
+        <div class="col-6 col-md-3"><div class="fs-3 fw-semibold">@Secs.Count</div><div class="text-muted small">Sections</div></div>
+        <div class="col-6 col-md-3"><div class="fs-3 fw-semibold">@skills</div><div class="text-muted small">Skills</div></div>
+        <div class="col-6 col-md-3"><div class="fs-3 fw-semibold">@allQ.Count</div><div class="text-muted small">Questions</div></div>
+        <div class="col-6 col-md-3"><div class="fs-3 fw-semibold">@marks</div><div class="text-muted small">Marks</div></div>
+    </div>
+</div>
+<h5 class="mb-3">Section Details</h5>
+@foreach (var s in Secs)
+{
+    var qs = Qs[s.Id];
+    <div class="ad-card mb-3">
+        <div class="d-flex flex-wrap align-items-center gap-3">
+            <div class="flex-grow-1"><div class="fw-semibold fs-6">@s.Name <span class="badge bg-light text-dark border ms-1">@(s.Kind == "pair" ? "Left / right statements" : "Multiple choice")</span></div>
+                <div class="text-muted small">Section time: <b>@s.Minutes mins</b> &nbsp;|&nbsp; Questions: <b>@qs.Count</b> &nbsp;|&nbsp; Marks: <b>@qs.Sum(q => Svc.QMax(q))</b> &nbsp;|&nbsp; Skills: <b>@qs.Select(q => q.Competency.Trim()).Where(x => x != "").Distinct().Count()</b></div></div>
+            <a class="btn btn-sm btn-outline-primary" href="/Admin/Composition?id=@Id&s=@s.Id#s@(s.Id)">Manage questions</a>
+            <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#e@(s.Id)">Edit section</button>
+        </div>
+        <div class="collapse mt-3" id="e@(s.Id)">
+            <form method="post" class="row g-2">
+                <input type="hidden" name="sid" value="@s.Id">
+                <div class="col-md-5"><label class="form-label small">Name</label><input name="name" class="form-control" value="@s.Name"></div>
+                <div class="col-md-2"><label class="form-label small">Minutes</label><input name="minutes" type="number" min="1" class="form-control" value="@s.Minutes"></div>
+                <div class="col-12"><label class="form-label small">Instructions shown before the section starts</label><textarea name="intro" rows="3" class="form-control">@s.Intro</textarea></div>
+                <div class="col-12 d-flex gap-2"><button class="btn btn-sm btn-primary" name="act" value="savesection">Save</button>
+                    <button class="btn btn-sm btn-outline-danger" name="act" value="delsection" onclick="return confirm('Delete this section and all its questions?')">Delete section</button></div>
+            </form>
+        </div>
+        @if (S == s.Id)
+        {
+            <div id="s@(s.Id)" class="mt-4">
+                <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                    <form method="post" enctype="multipart/form-data" class="d-flex gap-2 align-items-center">
+                        <input type="hidden" name="act" value="import"><input type="hidden" name="sid" value="@s.Id">
+                        <input type="file" name="file" accept=".csv" class="form-control form-control-sm" style="max-width:260px" required>
+                        <button class="btn btn-sm btn-primary">Import CSV</button>
+                    </form>
+                    <a class="small" href="/Admin/Composition?handler=Template&kind=@s.Kind">Download CSV template</a>
+                    <form method="post" class="ms-auto"><input type="hidden" name="act" value="clearsection"><input type="hidden" name="sid" value="@s.Id"><button class="btn btn-sm btn-outline-danger" onclick="return confirm('Delete ALL questions in this section?')">Delete all questions</button></form>
+                </div>
+                <details class="mb-3"><summary class="fw-semibold" style="cursor:pointer">Add a single question</summary>
+                    <form method="post" class="row g-2 mt-1">
+                        <input type="hidden" name="act" value="addq"><input type="hidden" name="sid" value="@s.Id">
+                        <div class="col-md-4"><input name="competency" class="form-control" placeholder="Competency / skill"></div>
+                        @if (s.Kind == "pair")
+                        {
+                            <div class="col-md-8"><input name="text" class="form-control" placeholder="Prompt (optional)"></div>
+                            <div class="col-md-6"><input name="a" class="form-control" placeholder="Left statement" required></div>
+                            <div class="col-md-6"><input name="b" class="form-control" placeholder="Right statement" required></div>
+                            <div class="col-12"><div class="form-check"><input class="form-check-input" type="checkbox" name="reverse" value="true" id="rv@(s.Id)"><label class="form-check-label small" for="rv@(s.Id)">The LEFT statement is the desirable one (reverse scoring)</label></div></div>
+                        }
+                        else
+                        {
+                            <div class="col-md-8"><input name="points" class="form-control" placeholder="Points per option, e.g. 4;2;0;1"></div>
+                            <div class="col-12"><textarea name="text" rows="2" class="form-control" placeholder="Question / scenario" required></textarea></div>
+                            <div class="col-md-6"><input name="a" class="form-control" placeholder="Option 1" required></div><div class="col-md-6"><input name="b" class="form-control" placeholder="Option 2" required></div>
+                            <div class="col-md-6"><input name="c" class="form-control" placeholder="Option 3"></div><div class="col-md-6"><input name="d" class="form-control" placeholder="Option 4"></div>
+                        }
+                        <div class="col-12"><button class="btn btn-sm btn-primary">Add question</button></div>
+                    </form>
+                </details>
+                <div class="table-responsive"><table class="table table-sm align-middle">
+                    <thead><tr><th>#</th><th>Question</th><th>Competency</th><th>Scoring</th><th></th></tr></thead>
+                    @for (var i = 0; i < qs.Count; i++)
+                    {
+                        var q = qs[i];
+                        <tr><td>@(i + 1)</td>
+                            <td>@(q.Kind == "pair" ? Cut(q.A) + "  ⟷  " + Cut(q.B) : Cut(q.Text))</td>
+                            <td>@q.Competency</td>
+                            <td class="small text-muted">@(q.Kind == "pair" ? (q.Reverse ? "Left desirable" : "Right desirable") : q.Points)</td>
+                            <td class="text-end"><form method="post" class="m-0"><input type="hidden" name="act" value="delq"><input type="hidden" name="sid" value="@s.Id"><input type="hidden" name="qid" value="@q.Id"><button class="btn btn-sm btn-link text-danger p-0" onclick="return confirm('Delete this question?')"><i class="bi bi-trash"></i></button></form></td></tr>
+                    }
+                </table></div>
+            </div>
+        }
+    </div>
+}
+<div class="ad-card mt-4">
+    <h6 class="mb-3">Add a section</h6>
+    <form method="post" class="row g-2">
+        <input type="hidden" name="act" value="addsection"><input type="hidden" name="sid" value="0">
+        <div class="col-md-4"><input name="name" class="form-control" placeholder="Section name" required></div>
+        <div class="col-md-2"><input name="minutes" type="number" min="1" class="form-control" value="25"></div>
+        <div class="col-md-3"><select name="kind" class="form-select"><option value="pair">Left / right statements</option><option value="mcq">Multiple choice</option></select></div>
+        <div class="col-12"><textarea name="intro" rows="2" class="form-control" placeholder="Instructions shown before the section starts (optional)"></textarea></div>
+        <div class="col-12"><button class="btn btn-primary btn-sm">Add section</button></div>
+    </form>
+</div>

@@ -1,0 +1,13 @@
+@page
+@{ Layout = "/Pages/Shared/_ReportLayout.cshtml"; ViewData["Title"] = "Participant Report"; }
+@functions {
+    public ReportVm? Vm;
+    public async Task<IActionResult> OnGetAsync(int pid)
+    {
+        var p = await Db.Participants.FindAsync(pid); if (p == null) return RedirectToPage("Index");
+        await Svc.Sweep(Db, p);
+        Vm = await Svc.Report(Db, p); ViewData["Back"] = "/Admin/Results?id=" + p.AssessmentId;
+        return Page();
+    }
+}
+<partial name="_Report" model="Vm" />
